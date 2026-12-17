@@ -96,4 +96,4 @@ The [255-prompt question list](docs/evaluation-questions.md) describes the offli
 
 ## AI usage
 
-Codex inspected the workbook, implemented the data pipeline, query contract and bot, and wrote the verification checks. Grok interprets user language and follow-ups at runtime. Financial figures come from the SQLite query results.\n
+Codex inspected the workbook, implemented the data pipeline, query contract and bot, and wrote the verification checks. Grok interprets user language and follow-ups at runtime. Financial figures come from the SQLite query results.
