@@ -1,0 +1,199 @@
+"""Run the provider-to-answer path with recorded-shape mock responses."""
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from assistant_service import ConversationStore, FinanceAssistant
+from bot import handle_update, message_parts, poll
+from evaluate_live import accepted_presentation, comparable_result
+from evaluation_cases import make_cases
+from providers import GeminiRouter, GrokRouter, ServiceError, Telegram
+
+
+def response(query):
+    return {"status": "completed", "output": [{"type": "message",
+            "content": [{"type": "output_text", "text": json.dumps(query)}]}]}
+
+
+class AssistantServiceTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.sessions = ConversationStore(Path(scratch.name) / "conversations.sqlite3")
+        self.received = []
+        self.db_path = os.environ.get("FINANCE_DB") or Path(__file__).with_name("finance.sqlite3")
+
+    def assistant(self, *replies):
+        sequence = iter(replies)
+
+        def transport(url, payload, **kwargs):
+            self.assertEqual(url, "https://api.x.ai/v1/responses")
+            self.assertFalse(payload["store"])
+            self.assertEqual(payload["text"]["format"]["type"], "json_schema")
+            self.received.append(json.loads(payload["input"][1]["content"]))
+            return response(next(sequence))
+
+        return FinanceAssistant(self.db_path, GrokRouter("test", "model", post=transport), self.sessions)
+
+    def test_payout_follow_up_and_chat_isolation(self):
+        payout = {"action": "compare_payouts", "aggregators": ["Zomato"],
+                  "periods": [{"start": "2026-10-01", "end": "2026-10-31"}]}
+        app = self.assistant(payout, {**payout, "group_by": ["outlet"]}, payout)
+        self.assertIn("₹23,00,066.65", app.answer("A", "Does Zomato match sales in October?"))
+        self.assertIn("Whitefield", app.answer("A", "Break it down by outlet"))
+        self.assertEqual(self.received[1]["previous_query"]["aggregators"], ["Zomato"])
+        app.answer("B", "October Zomato")
+        self.assertIsNone(self.received[2]["previous_query"])
+
+    def test_clarification_preserves_pending_question(self):
+        app = self.assistant({"action": "clarify", "clarification": "period"},
+                             {"action": "aggregate", "metrics": ["net_sales"],
+                              "periods": [{"start": "2026-11-01", "end": "2026-11-30"}]})
+        self.assertIn("Which date range", app.answer("A", "How much did we sell?"))
+        self.assertIn("₹1,45,88,351.00", app.answer("A", "November"))
+        self.assertEqual(self.received[1]["pending_question"], "How much did we sell?")
+
+    def test_invalid_model_fields_raise_service_error(self):
+        app = self.assistant({"action": "aggregate", "metrics": ["net_sales"], "sql": "SELECT 1"})
+        with self.assertRaises(ServiceError):
+            app.answer("A", "How much did we sell?")
+        self.assertEqual(self.sessions.get("A"), (None, None))
+
+    def test_telegram_update_reaches_database_and_returns_reply(self):
+        calls = []
+        def telegram_transport(url, body, **kwargs):
+            calls.append((url, body))
+            return {"ok": True, "result": {}}
+        telegram = Telegram("test", post=telegram_transport)
+        app = self.assistant({"action": "pay_overdue_scenario"})
+        update = {"update_id": 5, "message": {"chat": {"type": "private", "id": 123},
+                  "text": "What if we pay all overdue vendors?"}}
+        handle_update(update, app, telegram)
+        self.assertEqual(calls[0][0], "https://api.telegram.org/bottest/sendMessage")
+        self.assertIn("₹1,73,04,949.25", calls[0][1]["text"])
+        self.assertIn("Purchase invoices", calls[0][1]["text"])
+        self.assertEqual(calls[0][1]["chat_id"], 123)
+
+    def test_long_telegram_message_chunks(self):
+        full_text = "\n".join(f"line {i} with ₹1.00" for i in range(500))
+        chunks = list(message_parts(full_text))
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= 1900 for chunk in chunks))
+        self.assertEqual("\n".join(chunks), full_text)
+
+    def test_poll_skips_a_chat_that_blocked_the_bot(self):
+        replies = []
+        offsets = []
+
+        def transport(url, payload, **kwargs):
+            method = url.rsplit("/", 1)[-1]
+            if method == "getMe":
+                return {"ok": True, "result": {"username": "test_bot"}}
+            if method == "getUpdates":
+                offsets.append(payload.get("offset"))
+                if len(offsets) > 1:
+                    raise KeyboardInterrupt
+                return {"ok": True, "result": [
+                    {"update_id": number, "message": {"chat": {"type": "private", "id": number}, "text": "/help"}}
+                    for number in (40, 41)
+                ]}
+            replies.append(payload["chat_id"])
+            if payload["chat_id"] == 40:
+                return {"ok": False, "error_code": 403}
+            return {"ok": True, "result": {}}
+
+        with self.assertRaises(KeyboardInterrupt):
+            poll(self.assistant(), Telegram("test", post=transport))
+        self.assertEqual(replies, [40, 41])
+        self.assertEqual(offsets, [None, 42])
+
+    def test_nontext_and_group_updates_do_not_call_grok(self):
+        replies = []
+        def transport(url, payload, **kwargs):
+            replies.append(payload)
+            return {"ok": True, "result": {}}
+        telegram = Telegram("test", post=transport)
+        app = self.assistant()
+        handle_update({"message": {"chat": {"type": "group", "id": 11}, "text": "/start"}}, app, telegram)
+        handle_update({"message": {"chat": {"type": "private", "id": 12}, "voice": {}}}, app, telegram)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["chat_id"], 12)
+        self.assertIn("Please type a question", replies[0]["text"])
+
+    def test_telegram_rejects_an_invalid_api_envelope(self):
+        client = Telegram("test", post=lambda *args, **kwargs: {"ok": True})
+        with self.assertRaises(ServiceError):
+            client.call("getMe", {})
+
+    def test_live_audit_respects_requested_ranking_only(self):
+        cases = {case.name: case for case in make_cases()}
+        rows = [{"outlet": "Whitefield", "net_sales": 100}, {"outlet": "Indiranagar", "net_sales": 50}]
+        period = {"start": "2026-11-01", "end": "2026-11-30"}
+        first = [period | {"rows": rows}]
+        reversed_rows = [period | {"rows": rows[::-1]}]
+        wrong_amount = [period | {"rows": [rows[0], rows[1] | {"net_sales": 51}]}]
+        unranked = cases["net_sales-3"]
+        ranked = cases["top-outlet-relative"]
+        self.assertEqual(comparable_result(unranked, first), comparable_result(unranked, reversed_rows))
+        self.assertNotEqual(comparable_result(unranked, first), comparable_result(unranked, wrong_amount))
+        self.assertNotEqual(comparable_result(ranked, first), comparable_result(ranked, reversed_rows))
+
+    def test_live_audit_accepts_combined_total_only_when_split_is_optional(self):
+        cases = {case.name: case for case in make_cases()}
+        combined = {"action": "aggregate", "metrics": ["settlement_order_value"], "group_by": []}
+        flexible = cases["settlement_order_value-3"]
+        explicit = cases["paid-settlement-received"]
+        self.assertEqual(accepted_presentation(flexible, combined).intent["group_by"], [])
+        self.assertIs(accepted_presentation(explicit, combined), explicit)
+
+    def test_gemini_structured_output_reaches_telegram(self):
+        def gemini_transport(url, payload, **kwargs):
+            self.assertTrue(url.endswith("/gemini-3.5-flash-lite:generateContent"))
+            self.assertEqual(kwargs["headers"], {"x-goog-api-key": "test"})
+            self.assertEqual(payload["generationConfig"]["responseMimeType"], "application/json")
+            self.assertIn("metrics", payload["generationConfig"]["responseJsonSchema"]["properties"])
+            context = json.loads(payload["contents"][0]["parts"][0]["text"])
+            self.assertEqual(context["question"], "What's the bank closing balance?")
+            mock_json = json.dumps({"action": "bank_balance"})
+            return {"candidates": [{"finishReason": "STOP", "content": {"parts": [
+                {"thought": True, "text": "Internal analysis"},
+                {"text": mock_json},
+            ]}}]}
+
+        app = FinanceAssistant(self.db_path, GeminiRouter("test", "gemini-3.5-flash-lite", post=gemini_transport),
+                               self.sessions)
+        sent = []
+
+        def telegram_transport(url, payload, **kwargs):
+            sent.append(payload["text"])
+            return {"ok": True, "result": {}}
+
+        handle_update({"message": {"chat": {"type": "private", "id": 12}, "text": "What's the bank closing balance?"}},
+                      app, Telegram("test", post=telegram_transport))
+        self.assertIn("₹1,91,65,031.95", sent[0])
+        self.assertIn("Bank statement", sent[0])
+
+    def test_python_overrides_guess_when_month_and_outlet_are_explicit(self):
+        app = self.assistant({"action": "aggregate", "metrics": ["net_sales"], "outlets": ["Indiranagar"],
+                              "periods": [{"start": "2026-10-01", "end": "2026-10-31"}]})
+        answer = app.answer("A", "Net sales at Whitefield last month?")
+        self.assertIn("2026-11-01 to 2026-11-30", answer)
+        self.assertIn("₹21,12,122.00", answer)
+
+    def test_gemini_comparison_uses_builtin_sort(self):
+        def post(*args, **kwargs):
+            intent = {"action": "compare_payouts", "sort_by": "payout_short"}
+            return {"candidates": [{"finishReason": "STOP", "content": {"parts": [
+                {"text": json.dumps(intent)},
+            ]}}]}
+        router = GeminiRouter("test", "test", post=post)
+        result = router.parse("Which outlet had the biggest gap?", None, None, "2026-11-30")
+        self.assertIsNone(result.sort_by)
+        self.assertEqual(result.action, "compare_payouts")
+
+
+if __name__ == "__main__":
+    unittest.main()
