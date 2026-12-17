@@ -8,7 +8,7 @@ import time
 from finance import connect
 from query_contract import Query
 from query_engine import QueryError, execute_query, workbook_coverage
-from resolve_question import apply_explicit_scope
+from resolve_question import OVERDUE_VENDOR_SCENARIO, apply_explicit_scope
 
 
 STATE_TTL_SECONDS = 3600
@@ -185,6 +185,10 @@ class FinanceAssistant:
             with closing(connect(self.db_path)) as db:
                 query = apply_explicit_scope(query, text, pending, as_of, db, previous)
                 answer = execute_query(db, query)
+                overdue_vendors = None
+                if query.action == "pay_overdue_scenario" and OVERDUE_VENDOR_SCENARIO.search(text):
+                    overdue_vendors = execute_query(db, Query(action="aggregate", metrics=["vendor_overdue"],
+                                                              group_by=["vendor"]))
         except QueryError as error:
             self.sessions.save(chat_id, previous, text)
             return str(error)
@@ -192,4 +196,7 @@ class FinanceAssistant:
             self.sessions.save(chat_id, previous, text)
         else:
             self.sessions.save(chat_id, query)
-        return format_answer(answer)
+        reply = format_answer(answer)
+        if overdue_vendors:
+            reply += "\n\nOverdue vendors\n" + format_answer(overdue_vendors)
+        return reply

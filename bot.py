@@ -1,6 +1,7 @@
 """Run the restaurant finance assistant on Telegram or from the terminal."""
 
 import argparse
+from collections import deque
 from contextlib import closing
 import logging
 import os
@@ -38,7 +39,7 @@ def message_parts(text, limit=1900):
         yield "\n".join(pending)
 
 
-def handle_update(update, assistant, telegram):
+def reply_parts(update, assistant):
     message = update.get("message") or {}
     chat = message.get("chat") or {}
     if chat.get("type") != "private":
@@ -55,13 +56,19 @@ def handle_update(update, assistant, telegram):
     else:
         answer = "Please type a question about the restaurant workbook."
     for part in message_parts(answer):
-        telegram.call("sendMessage", {"chat_id": chat["id"], "text": part})
+        yield {"chat_id": chat["id"], "text": part}
+
+
+def handle_update(update, assistant, telegram):
+    for part in reply_parts(update, assistant):
+        telegram.call("sendMessage", part)
 
 
 def poll(assistant, telegram):
     bot = telegram.call("getMe", {})
     LOGGER.info("Polling for @%s", bot.get("username", "finance bot"))
     offset = None
+    pending_id, pending_parts = None, deque()
     while True:
         request = {"timeout": 25, "limit": 10, "allowed_updates": ["message"]}
         if offset is not None:
@@ -70,12 +77,18 @@ def poll(assistant, telegram):
             updates = telegram.call("getUpdates", request, timeout=35)
             for update in updates:
                 try:
-                    handle_update(update, assistant, telegram)
+                    if update["update_id"] != pending_id:
+                        pending_parts = deque(reply_parts(update, assistant))
+                        pending_id = update["update_id"]
+                    while pending_parts:
+                        telegram.call("sendMessage", pending_parts[0])
+                        pending_parts.popleft()
                 except ServiceError as error:
                     if error.status != 403:
                         raise
                     LOGGER.warning("Unable to reply to a Telegram chat; continuing with other updates.")
                 offset = update["update_id"] + 1
+                pending_id, pending_parts = None, deque()
         except ServiceError as error:
             if error.status in (401, 403, 404, 409):
                 raise

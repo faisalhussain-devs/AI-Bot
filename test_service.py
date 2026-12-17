@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from assistant_service import ConversationStore, FinanceAssistant
 from bot import handle_update, message_parts, poll
@@ -83,6 +84,77 @@ class AssistantServiceTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(chunk) <= 1900 for chunk in chunks))
         self.assertEqual("\n".join(chunks), full_text)
+
+    def test_month_range_preserves_the_middle_month_and_checks_workbook_bounds(self):
+        intent = {"action": "aggregate", "metrics": ["net_sales"],
+                  "periods": [{"start": "2026-09-01", "end": "2026-11-30"}]}
+        app = self.assistant(intent, intent)
+        answer = app.answer("A", "Show net sales from September through November")
+        self.assertIn("2026-09-01 to 2026-11-30", answer)
+        self.assertIn("₹4,55,42,119.00", answer)
+        self.assertIn("The workbook covers 2026-09-01 to 2026-11-30",
+                      app.answer("B", "Show net sales from September to January"))
+
+    def test_two_dates_joined_by_and_do_not_form_an_interval(self):
+        app = self.assistant({"action": "aggregate", "metrics": ["net_sales"]})
+        answer = app.answer("A", "Show net sales on 2026-09-01 and 2026-09-03")
+        self.assertIn("₹5,07,973.00", answer)
+        self.assertIn("₹5,45,701.00", answer)
+        self.assertEqual(len(self.sessions.get("A")[0].periods), 2)
+
+    def test_outlet_and_category_exclusions(self):
+        sales = {"action": "aggregate", "metrics": ["net_sales"], "outlets": ["Whitefield"]}
+        debits = {"action": "aggregate", "metrics": ["bank_debits"], "categories": ["rent"]}
+        app = self.assistant(sales, debits, sales)
+        self.assertIn("₹1,40,45,518.00",
+                      app.answer("A", "October net sales for all outlets except White Field"))
+        answer = app.answer("B", "October rent and salaries, but exclude salaries")
+        self.assertIn("₹18,45,000.00", answer)
+        self.assertNotIn("salary —", answer)
+        self.assertIn("couldn't resolve what to exclude",
+                      app.answer("C", "October net sales for all outlets except Right Field"))
+
+    def test_catering_preserves_gross_sales_and_outlet_grouping(self):
+        intent = {"action": "aggregate", "metrics": ["gross_sales"], "group_by": ["outlet"],
+                  "channels": ["Catering"]}
+        app = self.assistant(intent, {**intent, "metrics": ["net_sales"], "group_by": []})
+        for chat in ("A", "B"):
+            answer = app.answer(chat, "Show October gross catering sales by outlet")
+            self.assertIn("Gross sales: ₹11,95,600.00", answer)
+            self.assertIn("Whitefield — Gross sales: ₹2,47,000.00", answer)
+
+    def test_overdue_compound_question_names_vendors_and_projects_cash(self):
+        app = self.assistant({"action": "aggregate", "metrics": ["vendor_overdue"], "group_by": ["vendor"]})
+        answer = app.answer("A", "Which vendors are overdue, and what happens to cash if we pay them all this week?")
+        self.assertIn("₹1,73,04,949.25", answer)
+        self.assertIn("Overdue vendors", answer)
+        self.assertIn("Amma Meat Suppliers Pvt Ltd", answer)
+        self.assertIn("Vendor overdue: ₹18,60,082.70", answer)
+
+    def test_poll_resumes_a_reply_after_a_confirmed_failed_chunk(self):
+        attempts, offsets = [], []
+        update = {"update_id": 40, "message": {"chat": {"type": "private", "id": 1},
+                                               "text": "Which vendors haven't we paid?"}}
+
+        def transport(url, payload, **kwargs):
+            method = url.rsplit("/", 1)[-1]
+            if method == "getMe":
+                return {"ok": True, "result": {}}
+            if method == "getUpdates":
+                offsets.append(payload.get("offset"))
+                if len(offsets) == 3:
+                    raise KeyboardInterrupt
+                return {"ok": True, "result": [update]}
+            attempts.append(payload["text"])
+            return {"ok": False, "error_code": 503} if len(attempts) == 2 else {"ok": True, "result": {}}
+
+        app = self.assistant({"action": "aggregate", "metrics": ["vendor_outstanding"], "group_by": ["vendor"]})
+        with patch("bot.time.sleep"), self.assertRaises(KeyboardInterrupt):
+            poll(app, Telegram("test", post=transport))
+        self.assertEqual(len(self.received), 1)
+        self.assertEqual(offsets, [None, None, 41])
+        self.assertEqual(attempts[1], attempts[2])
+        self.assertNotIn(attempts[0], attempts[1:])
 
     def test_poll_skips_a_chat_that_blocked_the_bot(self):
         replies = []

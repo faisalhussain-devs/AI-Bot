@@ -7,6 +7,7 @@ from urllib.request import Request, urlopen
 
 from query_catalog import FAMILIES
 from query_contract import Query, router_schema, validate_router_output
+from query_engine import QueryError
 from resolve_question import explicit_periods
 
 
@@ -73,6 +74,9 @@ For compare_payouts always include the requested calendar month as a full period
 The action automatically returns POS sales, expected payout, actual payout, and the gaps.
 It can group by outlet and accepts outlet and aggregator filters. It is intended for this cross-source comparison.
 For the biggest sales-to-receipts gap by branch, use compare_payouts with group_by ["outlet"].
+For POS gross catering sales by outlet, use gross_sales with channel Catering and group_by ["outlet"].
+Treat 'from September through November' as one inclusive range. Use separate periods for 'September versus November'.
+Use pay_overdue_scenario when asked both which vendors are overdue and what paying them would do to cash.
 The comparison already orders outlets by the absolute sales-minus-receipts gap. Leave sort_by and
 limit unset for this action. A payout shortfall versus the expected settlement is a different metric.
 If asked how much an aggregator paid and whether it matches sales, use compare_payouts.
@@ -98,7 +102,10 @@ def routing_messages(question, previous, pending, as_of):
     date_reference = date.fromisoformat(as_of) + timedelta(days=1)
     context = {"question": question, "previous_query": previous.model_dump(mode="json") if previous else None,
                "pending_question": pending, "snapshot_date": as_of, "reporting_date": date_reference.isoformat()}
-    periods = explicit_periods(question, as_of) or (explicit_periods(pending, as_of) if pending else [])
+    try:
+        periods = explicit_periods(question, as_of) or (explicit_periods(pending, as_of) if pending else [])
+    except QueryError:
+        periods = []
     if periods:
         context["resolved_periods"] = [period.model_dump(mode="json") for period in periods]
     return ROUTING_RULES + "\nCatalog\n" + catalog, json.dumps(context, ensure_ascii=False)
