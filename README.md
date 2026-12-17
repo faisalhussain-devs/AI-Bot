@@ -56,8 +56,9 @@ The model routes among approved actions and metrics. It receives the metric cata
 ## Data and accounting
 
 - The workbook has a 30 November 2026 snapshot. Relative dates in chat use 1 December 2026 as the reporting date, so “last month” resolves to November. Explicit date ranges are supported within source coverage. Payout dates extend to December 3 and catering invoice dates to December 1.
-- October POS sales use the sale date. October payout receipts use the payout date. To reconcile settlements, start from order value on the same settlements, subtract commission, tax on commission, penalties, ads and TDS, then compare the expected payout with receipts.
-- Purchase locations include Central Kitchen and Staff Canteen. Vendor balances are open balances at the snapshot, and an invoice is overdue when it is still open and its due date precedes that date.
+- The demo serves one restaurant chain from the supplied workbook. “Which outlet did best?” defaults to the highest POS net sales for the requested period.
+- October POS sales use the sale date. October payout receipts use the payout date. A sales-minus-receipts gap can include timing differences. To reconcile settlements, start from order value on the same settlements, subtract commission, tax on commission, penalties, ads and TDS, then compare the expected payout with receipts.
+- Purchase locations include Central Kitchen and Staff Canteen. Unpaid vendor balances include the remaining amount on partially paid invoices. An open invoice is overdue when its due date precedes the snapshot date. The cash scenario deducts those balances from the main operating account at the snapshot and assumes no other cash movements.
 - Catering net sales exclude GST. Catering invoice totals include GST. The workbook's receivables total includes a December 1 invoice for a November event, which the bot flags. Month-filtered catering invoicing uses the invoice date.
 - Bank flows use transaction date. Bank closing balance is the last recorded balance on or before the requested date. Categorization uses observed narration prefixes or workbook references. Uncertain bank rows stay uncategorized or lack an outlet. Cash/UPI variance uses signed channel differences.
 - Imports retain worksheet row coordinates for transactions. The shared `data_quality_log` records corrections and reference or classification gaps, such as mixed dates, known aliases, missing bank references and settlement exceptions. Answers cite matched source row counts and spans, and data-quality notes only summarize the rows relevant to the query.
@@ -96,4 +97,4 @@ The [255-prompt question list](docs/evaluation-questions.md) describes the offli
 
 ## AI usage
 
-Codex inspected the workbook, implemented the data pipeline, query contract and bot, and wrote the verification checks. Grok interprets user language and follow-ups at runtime. Financial figures come from the SQLite query results.
+Codex inspected the workbook, implemented the data pipeline, query contract and bot, and wrote the verification checks. When configured, Gemini or Grok interprets questions and follow-ups. Local rules cover common questions when a model is unavailable. Financial figures come from the SQLite query results.
