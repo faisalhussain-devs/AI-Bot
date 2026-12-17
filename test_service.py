@@ -11,6 +11,7 @@ from assistant_service import ConversationStore, FinanceAssistant
 from bot import handle_update, message_parts, poll
 from evaluate_live import accepted_presentation, comparable_result
 from evaluation_cases import make_cases
+from fallback_router import FallbackRouter
 from providers import GeminiRouter, GrokRouter, ServiceError, Telegram
 
 
@@ -62,6 +63,56 @@ class AssistantServiceTests(unittest.TestCase):
         with self.assertRaises(ServiceError):
             app.answer("A", "How much did we sell?")
         self.assertEqual(self.sessions.get("A"), (None, None))
+
+    def test_gemini_quota_fallback_answers_assignment_prompts_in_telegram(self):
+        replies = []
+
+        def quota(*args, **kwargs):
+            raise ServiceError("Gemini", 429)
+
+        def transport(url, payload, **kwargs):
+            self.assertTrue(url.endswith("/sendMessage"))
+            replies.append(payload["text"])
+            return {"ok": True, "result": {}}
+
+        telegram = Telegram("test", post=transport)
+        app = FinanceAssistant(self.db_path, FallbackRouter(GeminiRouter("test", "test", post=quota)), self.sessions)
+        for question, expected in (
+            ("How much did Zomato pay us in October, and does it match our sales?",
+             ("₹23,00,066.65", "₹28,83,611.00", "Aggregator payouts", "Data note")),
+            ("Which vendors haven't we paid, and how much do we owe them?",
+             ("₹42,11,215.50", "Purchase invoices", "Data note")),
+            ("Which outlet did best last month?", ("Koramangala", "₹24,01,319.00", "Daily sales")),
+        ):
+            with self.subTest(question=question):
+                replies.clear()
+                with self.assertLogs("fallback_router", level="WARNING") as logs:
+                    handle_update({"message": {"chat": {"type": "private", "id": 123},
+                                               "text": question}}, app, telegram)
+                self.assertIn("HTTP 429", logs.output[0])
+                reply = "\n".join(replies)
+                for fragment in expected:
+                    self.assertIn(fragment, reply)
+
+    def test_keyless_fallback_preserves_payout_context_and_rejects_unsupported_scope(self):
+        app = FinanceAssistant(self.db_path, FallbackRouter(), self.sessions)
+        self.assertIn("Which date range", app.answer("A", "How much did Zomato pay us, and does it match our sales?"))
+        self.assertIn("₹23,00,066.65", app.answer("A", "October"))
+        breakdown = app.answer("A", "Break it down by outlet")
+        self.assertIn("Whitefield", breakdown)
+        self.assertIn("₹1,28,473.27", breakdown)
+        self.assertIn("Swiggy · 2026-10", app.answer("A", "What about Swiggy?"))
+        for chat, question in (("B", "What about Swiggy?"),
+                               ("A", "Which outlet did best last month after subtracting rent?")):
+            self.assertIn("couldn't interpret", app.answer(chat, question))
+
+    def test_fallback_preserves_a_successful_provider_result(self):
+        requested = {"action": "aggregate", "metrics": ["gross_sales"], "group_by": ["outlet"]}
+        app = self.assistant(requested)
+        app.router = FallbackRouter(app.router)
+        answer = app.answer("A", "Which outlet did best last month?")
+        self.assertIn("Gross sales:", answer)
+        self.assertEqual(len(self.received), 1)
 
     def test_telegram_update_reaches_database_and_returns_reply(self):
         calls = []
@@ -268,4 +319,4 @@ class AssistantServiceTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main()\n

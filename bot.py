@@ -12,6 +12,7 @@ import time
 from textwrap import wrap
 
 from assistant_service import ConversationStore, FinanceAssistant, format_answer
+from fallback_router import FallbackRouter
 from finance import connect
 from providers import GeminiRouter, GrokRouter, ServiceError, Telegram
 from query_contract import Query
@@ -101,6 +102,7 @@ def main():
     root = Path(__file__).resolve().parent
     parser.add_argument("--db", default=os.environ.get("FINANCE_DB", root / "finance.sqlite3"), type=Path)
     parser.add_argument("--state", default=os.environ.get("FINANCE_STATE_DB", root / "conversation.sqlite3"), type=Path)
+    parser.add_argument("--offline", action="store_true", help="Use local question rules without a model API key")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--intent", type=Path, help="Run a structured JSON query without calling a model")
     modes.add_argument("--question", help="Interpret one terminal question without Telegram")
@@ -116,17 +118,16 @@ def main():
         gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         xai_key = os.environ.get("XAI_API_KEY")
         token = os.environ.get("TELEGRAM_BOT_TOKEN")
-        if not (gemini_key or xai_key):
-            parser.exit(2, "Set GEMINI_API_KEY or XAI_API_KEY. Use --intent to test with no API key.\n")
         if args.question is None and not token:
             parser.exit(2, "Set TELEGRAM_BOT_TOKEN in the environment to run Telegram.\n")
         if args.state.resolve() == args.db.resolve():
             parser.exit(2, "Use separate paths for the finance snapshot and conversation state.\n")
-        if gemini_key:
-            router = GeminiRouter(gemini_key, os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
-        else:
-            router = GrokRouter(xai_key, os.environ.get("XAI_MODEL", DEFAULT_MODEL))
-        assistant = FinanceAssistant(args.db, router, ConversationStore(args.state))
+        primary = None
+        if not args.offline and gemini_key:
+            primary = GeminiRouter(gemini_key, os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
+        elif not args.offline and xai_key:
+            primary = GrokRouter(xai_key, os.environ.get("XAI_MODEL", DEFAULT_MODEL))
+        assistant = FinanceAssistant(args.db, FallbackRouter(primary), ConversationStore(args.state))
         if args.question is not None:
             print(assistant.answer("terminal", args.question))
         else:
@@ -139,4 +140,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()\n

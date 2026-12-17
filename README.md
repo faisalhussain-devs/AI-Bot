@@ -13,13 +13,20 @@ python verify.py path/to/workbook.xlsx
 python -m unittest discover -v
 ```
 
-Set `GEMINI_API_KEY` and `TELEGRAM_BOT_TOKEN` in your shell or hosting service. Gemini defaults to `gemini-3.1-flash-lite`; choose another model with `GEMINI_MODEL`. With only `XAI_API_KEY` configured, the bot uses Grok instead and reads `XAI_MODEL` for the optional model override. Run one polling process.
+Set `TELEGRAM_BOT_TOKEN` in your shell or hosting service. Optionally set `GEMINI_API_KEY` for broader natural-language support. Gemini defaults to `gemini-3.1-flash-lite`. Choose another model with `GEMINI_MODEL`. If you configure `XAI_API_KEY` alone, the bot uses Grok and reads `XAI_MODEL` for the optional model override. Run one polling process.
 
 ```sh
 python bot.py
 ```
 
 Use `python bot.py --question "Compare October and November sales for Whitefield"` to test the configured model in a terminal. For an offline check, save the following request as a JSON file and run `python bot.py --intent path/to/query.json`.
+
+Without a model key, or if a model request fails, local rules handle the three assignment prompts and selected variants. They cover monthly Zomato or Swiggy payout comparisons, unpaid and overdue vendors, basic sales totals and outlet rankings, and simple payout follow-ups. The same SQLite queries generate live totals, source references and data notes. The local rules ask users to rephrase unsupported questions.
+
+```sh
+python bot.py --offline --question "Which outlet did best last month?"
+python bot.py --offline  # Telegram still requires TELEGRAM_BOT_TOKEN
+```
 
 ```json
 {
@@ -89,4 +96,4 @@ The [255-prompt question list](docs/evaluation-questions.md) describes the offli
 
 ## AI usage
 
-Codex inspected the workbook, implemented the data pipeline, query contract and bot, and wrote the verification checks. Grok interprets user language and follow-ups at runtime. Financial figures come from the SQLite query results.
+Codex inspected the workbook, implemented the data pipeline, query contract and bot, and wrote the verification checks. Grok interprets user language and follow-ups at runtime. Financial figures come from the SQLite query results.\n

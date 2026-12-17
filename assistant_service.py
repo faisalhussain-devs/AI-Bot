@@ -17,6 +17,10 @@ HELP = (
     "Try: How much did Zomato pay in October, and does it match our sales?\n"
     "Then ask: Break that down by outlet."
 )
+FALLBACK_HELP = (
+    "I couldn't interpret that with the local question rules. Try asking about Zomato or Swiggy payouts "
+    "for a month, unpaid vendors, or which outlet did best last month."
+)
 
 
 class ConversationStore:
@@ -180,8 +184,10 @@ class FinanceAssistant:
         previous, pending = self.sessions.get(chat_id)
         with closing(connect(self.db_path)) as db:
             as_of = workbook_coverage(db)["as_of"]
-        query = self.router.parse(text, previous, pending, as_of)
         try:
+            query = self.router.parse(text, previous, pending, as_of)
+            if query is None:
+                return FALLBACK_HELP
             with closing(connect(self.db_path)) as db:
                 query = apply_explicit_scope(query, text, pending, as_of, db, previous)
                 answer = execute_query(db, query)
