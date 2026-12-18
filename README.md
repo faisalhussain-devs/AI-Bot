@@ -2,6 +2,8 @@
 
 A Telegram text bot for the restaurant finance workbook. Gemini or Grok extracts a structured request. Pydantic validates its shape, and Python resolves explicit dates, entities and accounting scope. SQLite calculates the answer in integer paise. Python formats the result, source tabs and relevant data-quality notes. Conversation state is stored separately by chat and expires after one hour.
 
+[Watch the Telegram demo on Google Drive](https://drive.google.com/file/d/1n_yDzhfasLIO8VF8y-Uehd5fNKC_or55/view)
+
 ## Run locally
 
 Use Python 3.11 or later. Clone this repository and download the workbook using **File → Download → Microsoft Excel (.xlsx)**. Save it as `restaurant-finance.xlsx` in the repository root. [Restaurant chain dummy data](https://docs.google.com/spreadsheets/d/17kQmGAKML2g-cF11Wo2IU6lMLb4tf30anKvZeFzTJ9I/edit)
