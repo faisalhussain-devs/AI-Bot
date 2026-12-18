@@ -2,44 +2,42 @@
 
 A Telegram text bot for the restaurant finance workbook. Gemini or Grok extracts a structured request. Pydantic validates its shape, and Python resolves explicit dates, entities and accounting scope. SQLite calculates the answer in integer paise. Python formats the result, source tabs and relevant data-quality notes. Conversation state is stored separately by chat and expires after one hour.
 
-## Setup
+## Run locally
 
-Use Python 3.11 or later. Download the source as Microsoft Excel (.xlsx) from **File > Download**. [Restaurant chain dummy data](https://docs.google.com/spreadsheets/d/17kQmGAKML2g-cF11Wo2IU6lMLb4tf30anKvZeFzTJ9I/edit)
+Use Python 3.11 or later. Clone this repository and download the workbook using **File → Download → Microsoft Excel (.xlsx)**. Save it as `restaurant-finance.xlsx` in the repository root. [Restaurant chain dummy data](https://docs.google.com/spreadsheets/d/17kQmGAKML2g-cF11Wo2IU6lMLb4tf30anKvZeFzTJ9I/edit)
 
 ```sh
+git clone https://github.com/faisalhussain-devs/AI-Bot.git
+cd AI-Bot
 python -m pip install -r requirements.txt
-python import_workbook.py path/to/workbook.xlsx
-python verify.py path/to/workbook.xlsx
-python -m unittest discover -v
+python import_workbook.py restaurant-finance.xlsx
+python verify.py restaurant-finance.xlsx
 ```
 
-Set `TELEGRAM_BOT_TOKEN` in your shell or hosting service. Optionally set `GEMINI_API_KEY` for broader natural-language support. Gemini defaults to `gemini-3.1-flash-lite`. Choose another model with `GEMINI_MODEL`. If you configure `XAI_API_KEY` alone, the bot uses Grok and reads `XAI_MODEL` for the optional model override. Run one polling process.
-
-```sh
-python bot.py
-```
-
-Use `python bot.py --question "Compare October and November sales for Whitefield"` to test the configured model in a terminal. For an offline check, save the following request as a JSON file and run `python bot.py --intent path/to/query.json`.
-
-Without a model key, or if a model request fails, local rules handle the three assignment prompts and selected variants. They cover monthly Zomato or Swiggy payout comparisons, unpaid and overdue vendors, basic sales totals and outlet rankings, and simple payout follow-ups. The same SQLite queries generate live totals, source references and data notes. The local rules ask users to rephrase unsupported questions.
-
-With a model key configured, new Telegram chats start in Online mode. Send `/offline` to use local rules only, `/online` to re-enable the model with fallback, or `/mode` to check the current setting. Each chat has its own setting. The bot uses outbound Telegram polling, so keep one process running on your computer or an always-on worker while people use it.
+### Terminal demo without credentials
 
 ```sh
 python bot.py --offline --question "Which outlet did best last month?"
-python bot.py --offline  # Telegram still requires TELEGRAM_BOT_TOKEN
 ```
 
-```json
-{
-  "action": "compare_payouts",
-  "aggregators": ["Zomato"],
-  "periods": [{"start": "2026-10-01", "end": "2026-10-31"}],
-  "group_by": ["outlet"]
-}
-```
+Expect **Koramangala — ₹24,01,319.00** in November net sales, with the source sheet and matched rows. The local rules also handle the other assignment prompts and selected variants. To run a structured request directly, use `python bot.py --intent examples/october-zomato.json`.
 
-`finance.py` also exposes the initial direct calculation CLI. It can run with no API key.
+### Run your own Telegram bot
+
+Create a bot through [@BotFather](https://t.me/BotFather) and set its token as `TELEGRAM_BOT_TOKEN` in the environment that runs Python. Choose one of these commands.
+
+| Mode | Command | Required credentials |
+| --- | --- | --- |
+| Offline | `python bot.py --offline` | Telegram bot token |
+| Online with local fallback | `python bot.py` | Telegram bot token and `GEMINI_API_KEY` |
+
+Gemini defaults to `gemini-3.1-flash-lite`. Set `GEMINI_MODEL` to choose a model available to your key. To use Grok, set `XAI_API_KEY` as your model credential and optionally set `XAI_MODEL`. Keep credentials in the environment of the machine running the bot.
+
+Wait for `Polling for @…`, open the bot’s private Telegram chat, and send `/start`. With a model key configured, chats start in Online mode. Send `/offline` to use local rules, `/online` to switch back, or `/mode` to check the setting for your chat. A model request failure automatically uses the local rules. The bot uses outbound polling and needs one running process while the Telegram link is in use.
+
+## Architecture
+
+The workbook importer normalizes records into SQLite and keeps their original sheet and row references. The question goes through a model or local rules, then Pydantic validates the resulting request. Python resolves dates and filters and runs approved SQL against the read-only finance database. The reply combines fresh totals, source references, and relevant data notes. A separate SQLite file stores chat context and mode preferences.
 
 ## Query coverage
 
@@ -67,6 +65,12 @@ The model routes among approved actions and metrics. It receives the metric cata
 - The workbook snapshot and conversation database are local generated files. API credentials are read from the environment.
 
 ## Verification
+
+Run the unit tests after importing the workbook.
+
+```sh
+python -m unittest discover -v
+```
 
 `verify.py` checks the SQLite data against the original workbook. It verifies monthly outlet and channel sales, vendor balances and aging, location purchase totals, catering receivables, bank running and closing balances, petty cash and variance rows, and settlement exceptions. It reconciles all 38 October Zomato receipts against bank credits by date, UTR in the narration and amount.
 
