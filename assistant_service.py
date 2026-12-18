@@ -15,7 +15,8 @@ STATE_TTL_SECONDS = 3600
 HELP = (
     "Ask about restaurant sales, aggregator payouts, vendors, purchases, catering, bank transactions or cash.\n"
     "Try: How much did Zomato pay in October, and does it match our sales?\n"
-    "Then ask: Break that down by outlet."
+    "Then ask: Break that down by outlet.\n"
+    "Use /mode to check your mode, /offline for local rules, or /online for the model."
 )
 FALLBACK_HELP = (
     "I couldn't interpret that with the local question rules. Try asking about Zomato or Swiggy payouts "
@@ -32,6 +33,18 @@ class ConversationStore:
                     chat_id TEXT PRIMARY KEY, last_query TEXT, pending TEXT, updated INTEGER NOT NULL
                 )
             """)
+            db.execute("CREATE TABLE IF NOT EXISTS offline_chat (chat_id TEXT PRIMARY KEY)")
+
+    def prefers_offline(self, chat_id):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT 1 FROM offline_chat WHERE chat_id = ?", (chat_id,)).fetchone() is not None
+
+    def set_offline(self, chat_id, enabled):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if enabled:
+                db.execute("INSERT OR IGNORE INTO offline_chat VALUES (?)", (chat_id,))
+            else:
+                db.execute("DELETE FROM offline_chat WHERE chat_id = ?", (chat_id,))
 
     def get(self, chat_id):
         with closing(sqlite3.connect(self.path)) as db:
@@ -165,10 +178,11 @@ def format_answer(answer):
 
 
 class FinanceAssistant:
-    def __init__(self, db_path, router, sessions):
+    def __init__(self, db_path, router, sessions, *, offline_router=None):
         self.db_path = db_path
         self.router = router
         self.sessions = sessions
+        self.offline_router = offline_router
 
     def answer(self, chat_id, text):
         text = text.strip()
@@ -176,6 +190,14 @@ class FinanceAssistant:
             return HELP
         if text in {"/start", "/help"}:
             return HELP
+        if text in {"/online", "/offline", "/mode"}:
+            if self.offline_router is None:
+                return "Offline mode · local question rules. Online mode requires a model key on the bot host."
+            if text != "/mode":
+                self.sessions.set_offline(chat_id, text == "/offline")
+            if self.sessions.prefers_offline(chat_id):
+                return "Offline mode · local question rules. Send /online to switch back."
+            return "Online mode · model with local fallback. Send /offline to use local rules only."
         if text == "/reset":
             self.sessions.clear(chat_id)
             return "Conversation context cleared. Ask a new finance question."
@@ -185,7 +207,10 @@ class FinanceAssistant:
         with closing(connect(self.db_path)) as db:
             as_of = workbook_coverage(db)["as_of"]
         try:
-            query = self.router.parse(text, previous, pending, as_of)
+            router = self.router
+            if self.offline_router is not None and self.sessions.prefers_offline(chat_id):
+                router = self.offline_router
+            query = router.parse(text, previous, pending, as_of)
             if query is None:
                 return FALLBACK_HELP
             with closing(connect(self.db_path)) as db:

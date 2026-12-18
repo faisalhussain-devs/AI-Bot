@@ -114,6 +114,25 @@ class AssistantServiceTests(unittest.TestCase):
         self.assertIn("Gross sales:", answer)
         self.assertEqual(len(self.received), 1)
 
+    def test_mode_commands_are_per_chat_and_keep_online_as_the_default(self):
+        intent = {"action": "aggregate", "metrics": ["gross_sales"], "group_by": ["outlet"]}
+        app = self.assistant(intent, intent)
+        app.router = FallbackRouter(app.router)
+        app.offline_router = FallbackRouter()
+        question = "Which outlet did best last month?"
+        self.assertIn("Online mode", app.answer("A", "/mode"))
+        self.assertIn("Offline mode", app.answer("A", "/offline"))
+        self.assertIn("Net sales:", app.answer("A", question))
+        self.assertEqual(self.received, [])
+        self.assertIn("Gross sales:", app.answer("B", question))
+        self.assertIn("Online mode", app.answer("A", "/online"))
+        self.assertIn("Gross sales:", app.answer("A", question))
+        self.assertEqual(len(self.received), 2)
+
+    def test_offline_only_host_explains_why_online_is_unavailable(self):
+        app = FinanceAssistant(self.db_path, FallbackRouter(), self.sessions)
+        self.assertIn("requires a model key", app.answer("A", "/online"))
+
     def test_telegram_update_reaches_database_and_returns_reply(self):
         calls = []
         def telegram_transport(url, body, **kwargs):

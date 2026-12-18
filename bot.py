@@ -127,7 +127,8 @@ def main():
             primary = GeminiRouter(gemini_key, os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
         elif not args.offline and xai_key:
             primary = GrokRouter(xai_key, os.environ.get("XAI_MODEL", DEFAULT_MODEL))
-        assistant = FinanceAssistant(args.db, FallbackRouter(primary), ConversationStore(args.state))
+        assistant = FinanceAssistant(args.db, FallbackRouter(primary), ConversationStore(args.state),
+                                     offline_router=FallbackRouter() if primary is not None else None)
         if args.question is not None:
             print(assistant.answer("terminal", args.question))
         else:

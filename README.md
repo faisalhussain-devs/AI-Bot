@@ -23,6 +23,8 @@ Use `python bot.py --question "Compare October and November sales for Whitefield
 
 Without a model key, or if a model request fails, local rules handle the three assignment prompts and selected variants. They cover monthly Zomato or Swiggy payout comparisons, unpaid and overdue vendors, basic sales totals and outlet rankings, and simple payout follow-ups. The same SQLite queries generate live totals, source references and data notes. The local rules ask users to rephrase unsupported questions.
 
+With a model key configured, new Telegram chats start in Online mode. Send `/offline` to use local rules only, `/online` to re-enable the model with fallback, or `/mode` to check the current setting. Each chat has its own setting. The bot uses outbound Telegram polling, so keep one process running on your computer or an always-on worker while people use it.
+
 ```sh
 python bot.py --offline --question "Which outlet did best last month?"
 python bot.py --offline  # Telegram still requires TELEGRAM_BOT_TOKEN
